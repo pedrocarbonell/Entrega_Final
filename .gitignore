@@ -43,11 +43,6 @@ data/chroma/
 data/audio/*
 !data/audio/.gitkeep
 
-# Screenshots captured locally (keep folder)
-screenshots/*.png
-screenshots/*.jpg
-!screenshots/.gitkeep
-
 # Logs and temp
 *.log
 tmp/
