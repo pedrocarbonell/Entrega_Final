@@ -1,0 +1,16 @@
+langgraph
+langgraph-checkpoint-redis
+langchain-openai
+langchain
+langchain-core
+python-dotenv
+fastapi
+uvicorn
+python-multipart
+redis
+httpx
+openai
+chromadb
+arize-phoenix-otel
+openinference-instrumentation-langchain
+pydantic

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Presupuesto personal por voz</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.4rem; }
+    label { display: block; margin-top: 1rem; }
+    button { margin: 0.4rem 0.4rem 0 0; padding: 0.5rem 0.9rem; }
+    #status, #result, #budget { white-space: pre-wrap; background: #f5f5f5; padding: 0.8rem; border-radius: 6px; }
+    .alert { color: #a00; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>Presupuesto personal de Pedro</h1>
+  <p>Graba un gasto hablado. El sistema transcribe, aplica la política y muestra el saldo restante.</p>
+
+  <section>
+    <h2>Presupuesto activo</h2>
+    <div id="budget">Cargando...</div>
+    <label>Monto <input id="amount" type="number" value="500000" /></label>
+    <label>Inicio <input id="start" type="date" /></label>
+    <label>Fin <input id="end" type="date" /></label>
+    <button id="createBudget">Crear presupuesto</button>
+  </section>
+
+  <section>
+    <h2>Grabar gasto</h2>
+    <label>Idioma
+      <select id="language">
+        <option value="es" selected>es</option>
+        <option value="en">en</option>
+      </select>
+    </label>
+    <button id="rec">Grabar</button>
+    <button id="stop" disabled>Detener y enviar</button>
+    <div id="status">Listo.</div>
+    <div id="result"></div>
+    <div id="hitl" style="display:none">
+      <p>El gasto necesita confirmación.</p>
+      <button id="approve">Confirmar (si)</button>
+      <button id="reject">Rechazar (no)</button>
+    </div>
+  </section>
+
+  <script>
+    const budgetEl = document.getElementById("budget");
+    const statusEl = document.getElementById("status");
+    const resultEl = document.getElementById("result");
+    const hitlEl = document.getElementById("hitl");
+    let mediaRecorder = null;
+    let chunks = [];
+    let currentJob = null;
+
+    function monthBounds() {
+      const now = new Date();
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      const iso = (d) => d.toISOString().slice(0, 10);
+      document.getElementById("start").value = iso(start);
+      document.getElementById("end").value = iso(end);
+    }
+
+    async function loadBudget() {
+      const res = await fetch("/budgets/active");
+      const data = await res.json();
+      if (!data.budget) {
+        budgetEl.textContent = data.message || "No hay presupuesto vigente";
+        return;
+      }
+      const alertLine = data.alert ? "ALERTA: " + data.message : data.message;
+      budgetEl.innerHTML =
+        "Monto: " + data.budget.amount + " " + data.budget.currency + "<br>" +
+        "Gastado: " + data.spent + "<br>" +
+        "Restante: " + data.remaining + "<br>" +
+        "Proyección: " + data.projected_total + "<br>" +
+        "<span class='" + (data.alert ? "alert" : "") + "'>" + alertLine + "</span>";
+    }
+
+    document.getElementById("createBudget").onclick = async () => {
+      const body = {
+        amount: Number(document.getElementById("amount").value),
+        start_date: document.getElementById("start").value,
+        end_date: document.getElementById("end").value,
+      };
+      const res = await fetch("/budgets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      statusEl.textContent = res.ok ? "Presupuesto creado." : "Error al crear presupuesto.";
+      await loadBudget();
+    };
+
+    document.getElementById("rec").onclick = async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chunks = [];
+      mediaRecorder = new MediaRecorder(stream);
+      mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+      mediaRecorder.start();
+      statusEl.textContent = "Grabando...";
+      document.getElementById("rec").disabled = true;
+      document.getElementById("stop").disabled = false;
+    };
+
+    document.getElementById("stop").onclick = async () => {
+      document.getElementById("stop").disabled = true;
+      await new Promise((resolve) => {
+        mediaRecorder.onstop = resolve;
+        mediaRecorder.stop();
+        mediaRecorder.stream.getTracks().forEach((t) => t.stop());
+      });
+      const blob = new Blob(chunks, { type: "audio/webm" });
+      const form = new FormData();
+      form.append("audio", blob, "gasto.webm");
+      form.append("language", document.getElementById("language").value);
+      statusEl.textContent = "Enviando audio...";
+      const res = await fetch("/expenses", { method: "POST", body: form });
+      const data = await res.json();
+      currentJob = data.job_id;
+      statusEl.textContent = "Job " + currentJob + " — remaining: " + data.remaining;
+      document.getElementById("rec").disabled = false;
+      pollJob(currentJob);
+    };
+
+    async function pollJob(jobId) {
+      const res = await fetch("/tasks/" + jobId);
+      const data = await res.json();
+      resultEl.textContent = JSON.stringify(data, null, 2);
+      if (data.status === "WAITING_APPROVAL") {
+        hitlEl.style.display = "block";
+        return;
+      }
+      hitlEl.style.display = "none";
+      if (data.status === "DONE" || data.status === "FAILED") {
+        statusEl.textContent = data.status + " — remaining: " + data.remaining;
+        await loadBudget();
+        return;
+      }
+      setTimeout(() => pollJob(jobId), 1000);
+    }
+
+    async function sendApprove(detail) {
+      hitlEl.style.display = "none";
+      await fetch("/tasks/" + currentJob + "/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ detail }),
+      });
+      pollJob(currentJob);
+    }
+
+    document.getElementById("approve").onclick = () => sendApprove("si");
+    document.getElementById("reject").onclick = () => sendApprove("no");
+
+    monthBounds();
+    loadBudget();
+  </script>
+</body>
+</html>
